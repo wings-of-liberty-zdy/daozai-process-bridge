@@ -15,6 +15,7 @@ $script:prevAt = [DateTime]::UtcNow
 $script:memTotalMB = 0
 $script:memFreeMB = 0
 $script:memAt = [DateTime]::MinValue
+$script:samples = 0
 
 $protectedNames = @(
     'idle', 'system', 'system idle process', 'registry', 'memory compression',
@@ -92,18 +93,22 @@ function Get-Snapshot {
     }
     $cpuPct = [math]::Round($sumCpu, 1)
     if ($cpuPct -gt 100.0) { $cpuPct = 100.0 }
+    # 第一次采样没有上一次的 CPU 时间做差，不能把 0% 当成真实读数
+    $cpuReady = ($script:samples -gt 0)
+    $script:samples = $script:samples + 1
 
     return [ordered]@{
-        at    = [long](([DateTimeOffset]$now).ToUnixTimeMilliseconds())
-        cores = $script:cores
-        cpu   = $cpuPct
+        at       = [long](([DateTimeOffset]$now).ToUnixTimeMilliseconds())
+        cores    = $script:cores
+        cpuReady = $cpuReady
+        cpu      = $(if ($cpuReady) { $cpuPct } else { $null })
         mem   = [ordered]@{
             usedPct = $memPct
             usedMB  = $usedMB
             totalMB = $script:memTotalMB
         }
-        count = $rows.Count
-        procs = $rows
+        count    = $rows.Count
+        procs    = $rows
     }
 }
 

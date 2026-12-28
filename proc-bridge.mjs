@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 // 岛仔「进程管理器」本机桥接器（只读版）
 // 职责：给岛仔插件提供本机进程只读快照（GET /procs）和健康检查（GET /health）。
-// 只监听 127.0.0.1；不提供任何修改、结束进程的接口。
-import { createServer } from "node:http";
-import { spawn, execFile, execFileSync } from "node:child_process";
+// 只监听 127.0.0.1；默认要求 Bearer 配对令牌；不提供任何修改、结束进程的接口。
+import { createServer, request as httpRequest } from "node:http";
+import { spawn } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import {
-  appendFileSync, existsSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync,
+  appendFileSync, existsSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,14 +17,14 @@ const TOKEN_PATH = join(HERE, "token.txt");
 const LOG_PATH = join(HERE, "proc-bridge.log");
 const PID_PATH = join(HERE, "proc-bridge.pid");
 const STOP_PATH = join(HERE, "stop.request");
+const COLLECTOR_PATH = join(HERE, "collector.ps1");
 
 const DEFAULTS = {
   port: 39778,
   maxProcs: 600,
   refreshMs: 1500,
-  // false：回环地址上不校验令牌（默认，插件授权零配置）。
-  // true：要求 Authorization: Bearer <token.txt>。
-  requireToken: false,
+  // 默认要求配对令牌：进程清单属于本机隐私数据，回环地址不等于调用者已授权。
+  requireToken: true,
 };
 
 const PROTECTED = new Set([
@@ -32,6 +32,19 @@ const PROTECTED = new Set([
   "secure system", "csrss", "wininit", "winlogon", "services", "lsass", "smss",
   "sihost", "fontdrvhost", "audiodg", "dwm", "wudfhost", "spoolsv", "msmpeng",
 ]);
+
+const argv = process.argv.slice(2);
+
+function argValue(name) {
+  const index = argv.indexOf(name);
+  if (index >= 0 && argv[index + 1] && /^\d+$/.test(argv[index + 1])) return Number(argv[index + 1]);
+  const eq = argv.find((item) => item.startsWith(name + "="));
+  if (eq) {
+    const value = eq.slice(name.length + 1);
+    if (/^\d+$/.test(value)) return Number(value);
+  }
+  return null;
+}
 
 function loadConfig() {
   try {
@@ -43,7 +56,14 @@ function loadConfig() {
 }
 
 const CONFIG = loadConfig();
+const portOverride = argValue("--port");
+if (portOverride && portOverride > 0 && portOverride < 65536) CONFIG.port = portOverride;
+
+const INSTANCE_ID = randomBytes(8).toString("hex");
+const STARTED_AT = Date.now();
 const LOG_MAX = 512 * 1024;
+const SNAPSHOT_TIMEOUT_MS = 4000;
+const MAX_PENDING = 4;
 
 function log(message) {
   const line = `${new Date().toISOString()} ${message}\n`;
@@ -55,7 +75,7 @@ function log(message) {
   } catch {
     /* 日志写不了也不能影响主流程 */
   }
-  if (process.argv.includes("--verbose")) process.stdout.write(line);
+  if (argv.includes("--verbose")) process.stdout.write(line);
 }
 
 function loadToken() {
@@ -75,28 +95,101 @@ const TOKEN = loadToken();
 
 const stats = { procs: 0, lastProcsAt: 0 };
 
-function authorized(header) {
-  const match = /^Bearer\s+(\S+)$/i.exec(String(header || "").trim());
-  if (!match) return false;
-  const got = Buffer.from(match[1]);
+function tokenEquals(value) {
+  const got = Buffer.from(String(value || ""));
   const want = Buffer.from(TOKEN);
   return got.length === want.length && timingSafeEqual(got, want);
 }
 
+function authorized(header) {
+  const match = /^Bearer\s+(\S+)$/i.exec(String(header || "").trim());
+  return Boolean(match) && tokenEquals(match[1]);
+}
+
+// 只读插件拿不到宿主注入的 Bearer（清单 schema 里 loopbackBearer 只能和 source.write 一起声明），
+// 所以也允许把令牌放在授权地址的查询参数里：/procs?token=<令牌>。只接受 token 这一个参数。
+function queryToken(rawUrl) {
+  const mark = rawUrl.indexOf("?");
+  if (mark < 0) return { ok: true, token: "" };
+  const params = new URLSearchParams(rawUrl.slice(mark + 1));
+  for (const key of params.keys()) {
+    if (key !== "token") return { ok: false, token: "" };
+  }
+  return { ok: true, token: params.get("token") || "" };
+}
+
+// ── 采集请求队列：超时的请求留在队里占位，迟到的旧帧被丢弃，不会错配给下一个请求 ──
+export class PendingQueue {
+  constructor(timeoutMs = 4000, limit = 4) {
+    this.timeoutMs = timeoutMs;
+    this.limit = limit;
+    this.items = [];
+  }
+
+  get size() {
+    return this.items.length;
+  }
+
+  wait() {
+    if (this.items.length >= this.limit) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      const item = { resolve, done: false, timer: null };
+      item.timer = setTimeout(() => {
+        item.done = true;
+        resolve(null);
+      }, this.timeoutMs);
+      if (item.timer.unref) item.timer.unref();
+      this.items.push(item);
+    });
+  }
+
+  // 收到一帧：按先进先出分配。若最老的请求已超时，这一帧属于它，直接丢弃。
+  push(value) {
+    const item = this.items.shift();
+    if (!item) return false;
+    if (item.done) return false;
+    clearTimeout(item.timer);
+    item.done = true;
+    item.resolve(value);
+    return true;
+  }
+
+  // 采集器退出：所有等着的请求立刻拿到 null
+  failAll() {
+    for (const item of this.items) {
+      if (!item.done) {
+        clearTimeout(item.timer);
+        item.done = true;
+        item.resolve(null);
+      }
+    }
+    this.items = [];
+  }
+}
+
 // ── 进程快照采集：常驻 PowerShell 子进程，一次一行 JSON ─────────────────────
 let collector = null;
-let queue = [];
+const queue = new PendingQueue(SNAPSHOT_TIMEOUT_MS, MAX_PENDING);
 let askChain = Promise.resolve();
 let snapshot = null;
 let snapshotAt = 0;
 
 function startCollector() {
+  // 用 -EncodedCommand 传内联脚本，不写 -ExecutionPolicy Bypass：执行策略只拦脚本文件，
+  // 内联命令在默认权限下也能运行（脚本正文仍保存在同目录 collector.ps1 里便于阅读）。
+  let encoded = "";
+  try {
+    encoded = Buffer.from(readFileSync(COLLECTOR_PATH, "utf8"), "utf16le").toString("base64");
+  } catch (error) {
+    log(`读不到 collector.ps1: ${error.message}`);
+    return;
+  }
   const ps = join(process.env.SystemRoot || "C:\\Windows",
     "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  const child = spawn(ps, [
-    "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-    "-File", join(HERE, "collector.ps1"),
-  ], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
+  const child = spawn(ps, ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], {
+    stdio: ["pipe", "pipe", "ignore"],
+    windowsHide: true,
+  });
 
   let buffer = "";
   child.stdout.setEncoding("utf8");
@@ -107,22 +200,20 @@ function startCollector() {
       const line = buffer.slice(0, index).trim();
       buffer = buffer.slice(index + 1);
       if (!line) continue;
-      const resolve = queue.shift();
-      if (!resolve) continue;
+      let value = null;
       try {
-        resolve(JSON.parse(line));
+        value = JSON.parse(line);
       } catch (error) {
         log(`采集结果不是 JSON: ${error.message}`);
-        resolve(null);
+        value = null;
       }
+      queue.push(value);
     }
   });
   const failed = (reason) => {
     if (collector !== child) return;
     collector = null;
-    const waiting = queue;
-    queue = [];
-    for (const resolve of waiting) resolve(null);
+    queue.failAll();
     log(`采集器退出（${reason}），2 秒后重启`);
     setTimeout(() => {
       if (!collector) startCollector();
@@ -135,49 +226,31 @@ function startCollector() {
 }
 
 function askCollector() {
-  return new Promise((resolve) => {
-    if (!collector) {
-      resolve(null);
-      return;
-    }
-    const wrapped = (value) => {
-      clearTimeout(timer);
-      resolve(value);
-    };
-    const timer = setTimeout(() => {
-      const index = queue.indexOf(wrapped);
-      if (index >= 0) queue.splice(index, 1);
-      resolve(null);
-    }, 4000);
-    queue.push(wrapped);
-    try {
-      collector.stdin.write("snap\n");
-    } catch (error) {
-      const index = queue.indexOf(wrapped);
-      if (index >= 0) queue.splice(index, 1);
-      clearTimeout(timer);
-      resolve(null);
-      log(`写采集器 stdin 失败: ${error.message}`);
-    }
-  });
+  if (!collector) return Promise.resolve(null);
+  const promise = queue.wait();
+  try {
+    collector.stdin.write("snap\n");
+  } catch (error) {
+    log(`写采集器 stdin 失败: ${error.message}`);
+  }
+  return promise;
 }
 
 function takeSnapshot() {
   askChain = askChain.then(async () => {
     const value = await askCollector();
-    if (value) {
-      snapshot = trim(value);
-      snapshotAt = Date.now();
-    }
+    if (!value) return null;
+    snapshot = trim(value);
+    snapshotAt = Date.now();
     return snapshot;
   });
   return askChain;
 }
 
+// 拿一份不超过 maxAgeMs 的快照；拿不到新的就返回 null，不再拿旧快照冒充实时数据。
 async function freshSnapshot(maxAgeMs, force = false) {
   if (!force && snapshot && Date.now() - snapshotAt <= maxAgeMs) return snapshot;
-  const value = await takeSnapshot();
-  return value;
+  return takeSnapshot();
 }
 
 function trim(data) {
@@ -189,7 +262,7 @@ function trim(data) {
     const name = String(proc.name).toLowerCase();
     if (own.has(proc.pid)) proc.protected = true;
     if (PROTECTED.has(name)) proc.protected = true;
-    if (name === "daozai" && !CONFIG.allowKillDaozai) proc.protected = true;
+    if (name === "daozai") proc.protected = true;
   }
   return { ...data, procs: sorted };
 }
@@ -205,22 +278,49 @@ function send(res, status, payload) {
   res.end(text);
 }
 
+function hostAllowed(req) {
+  const host = String(req.headers.host || "").toLowerCase();
+  const port = CONFIG.port;
+  return host === `127.0.0.1:${port}` || host === `localhost:${port}` || host === `[::1]:${port}`;
+}
+
 const server = createServer(async (req, res) => {
-  const url = new URL(req.url || "/", "http://127.0.0.1");
-  // 浏览器发起的跨站请求一定带 Origin / Sec-Fetch-Site，这里直接挡掉，
-  // 避免网页借本机回环读取这份进程清单。
+  // 校验 Host：只接受本机回环地址 + 本端口，防 DNS 重绑定把请求带到别处。
+  if (!hostAllowed(req)) {
+    send(res, 403, { ok: false, message: "Host 不被接受" });
+    return;
+  }
+  // 浏览器发起的跨站请求一定带 Origin / Sec-Fetch-Site，这里直接挡掉。
   if (req.headers.origin || req.headers["sec-fetch-site"]) {
     send(res, 403, { ok: false, message: "不接受浏览器来源的请求" });
     return;
   }
-  if (CONFIG.requireToken && !authorized(req.headers.authorization)) {
-    send(res, 401, { ok: false, message: "需要 Bearer 令牌（看 token.txt）" });
+  if (req.method !== "GET") {
+    send(res, 405, { ok: false, message: "只读接口只接受 GET" });
     return;
   }
-  if (req.method === "GET" && (url.pathname === "/procs" || url.pathname === "/")) {
+  // 固定 GET 路径：只认 /procs 和 /health；/procs 可带唯一的 token 查询参数
+  const rawUrl = req.url || "";
+  const mark = rawUrl.indexOf("?");
+  const pathName = mark >= 0 ? rawUrl.slice(0, mark) : rawUrl;
+  if (pathName !== "/procs" && pathName !== "/health") {
+    send(res, 404, { ok: false, message: "未知接口" });
+    return;
+  }
+  const query = queryToken(rawUrl);
+  if (!query.ok) {
+    send(res, 400, { ok: false, message: "只接受 token 查询参数" });
+    return;
+  }
+  const supplied = authorized(req.headers.authorization) || (query.token ? tokenEquals(query.token) : false);
+  if (CONFIG.requireToken && !supplied) {
+    send(res, 401, { ok: false, message: "需要配对令牌（Authorization: Bearer 或 ?token=，令牌在 token.txt）" });
+    return;
+  }
+  if (pathName === "/procs") {
     const data = await freshSnapshot(CONFIG.refreshMs);
     if (!data) {
-      send(res, 503, { ok: false, message: "进程采集暂不可用" });
+      send(res, 503, { ok: false, code: "collector_unavailable", message: "采集器暂时没有返回数据" });
       return;
     }
     stats.procs += 1;
@@ -228,14 +328,19 @@ const server = createServer(async (req, res) => {
     send(res, 200, data);
     return;
   }
-  if (req.method === "GET" && url.pathname === "/health") {
+  if (pathName === "/health") {
     send(res, 200, {
       ok: true,
-      version: 1,
+      version: 2,
+      pid: process.pid,
+      instance: INSTANCE_ID,
+      startedAt: STARTED_AT,
       uptimeSec: Math.round(process.uptime()),
       snapshotAt,
+      snapshotAgeMs: snapshot ? Date.now() - snapshotAt : null,
       port: CONFIG.port,
       collector: Boolean(collector),
+      requireToken: CONFIG.requireToken,
       stats,
     });
     return;
@@ -243,45 +348,62 @@ const server = createServer(async (req, res) => {
   send(res, 404, { ok: false, message: "未知接口" });
 });
 
-// ── 启动 / 停止 ─────────────────────────────────────────────────────────────
-function readPid() {
+// ── 启动 / 停止：实例身份靠 /health 的 instance 握手确认，确认不了就不结束任何进程 ──
+function readPidFile() {
   try {
-    const pid = Number(readFileSync(PID_PATH, "utf8").trim());
-    return Number.isInteger(pid) && pid > 0 ? pid : null;
+    const raw = readFileSync(PID_PATH, "utf8").trim();
+    if (/^[0-9]+$/.test(raw)) return { pid: Number(raw), instance: null, port: CONFIG.port };
+    const info = JSON.parse(raw);
+    if (!info || !Number.isInteger(info.pid) || typeof info.instance !== "string") return null;
+    return { pid: info.pid, instance: info.instance, port: Number.isInteger(info.port) ? info.port : CONFIG.port };
   } catch {
     return null;
   }
 }
 
-function alive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-// 重启后 PID 会被别的程序复用（出现过 pid 文件里的 36408 变成了 conhost），
-// 必须确认这个 PID 现在真的是 node 进程，才能当成"桥接器已在运行"。
-function processNameOf(pid) {
-  try {
-    const out = execFileSync("tasklist.exe", ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"], {
-      windowsHide: true,
-      encoding: "utf8",
-      timeout: 4000,
+function probeHealth(port, timeoutMs = 1200) {
+  return new Promise((resolve) => {
+    const headers = {};
+    if (CONFIG.requireToken) headers.Authorization = `Bearer ${TOKEN}`;
+    const req = httpRequest({ host: "127.0.0.1", port, path: "/health", method: "GET", headers, timeout: timeoutMs }, (res) => {
+      let body = "";
+      res.setEncoding("utf8");
+      res.on("data", (chunk) => {
+        body += chunk;
+        if (body.length > 4096) req.destroy();
+      });
+      res.on("end", () => {
+        try {
+          resolve({ status: res.statusCode, json: JSON.parse(body) });
+        } catch {
+          resolve({ status: res.statusCode, json: null });
+        }
+      });
     });
-    const line = String(out).split(/\r?\n/).find((row) => row.trim().startsWith('"'));
-    if (!line) return "";
-    const cell = line.split(",")[0] || "";
-    return cell.replace(/^"|"$/g, "").trim().toLowerCase();
-  } catch {
-    return "";
-  }
+    req.on("error", () => resolve(null));
+    req.on("timeout", () => {
+      req.destroy();
+      resolve(null);
+    });
+    req.end();
+  });
 }
 
-function isBridge(pid) {
-  return alive(pid) && processNameOf(pid) === "node.exe";
+// 只有 /health 返回的 pid + instance 与 pid 文件一致，才证明这个端口后面是我们的桥接器。
+async function probeInstance(info) {
+  if (!info || !info.instance) return false;
+  const reply = await probeHealth(info.port);
+  if (!reply || reply.status !== 200 || !reply.json) return false;
+  return reply.json.ok === true && reply.json.pid === info.pid && reply.json.instance === info.instance;
+}
+
+function releasePidFile() {
+  try {
+    const info = readPidFile();
+    if (!info || info.pid === process.pid) unlinkSync(PID_PATH);
+  } catch {
+    /* 忽略 */
+  }
 }
 
 async function once() {
@@ -298,45 +420,56 @@ async function once() {
     .sort((a, b) => (b.memMB || 0) - (a.memMB || 0))
     .slice(0, 12)
     .map((p) => `${String(p.pid).padStart(6)}  ${String(p.name).padEnd(26)} ${String(p.memMB).padStart(8)} MB ${String(p.cpuPct).padStart(6)}%`);
-  console.log(`进程 ${data.count} 个 · CPU ${data.cpu}% · 内存 ${data.mem.usedPct}% (${data.mem.usedMB}/${data.mem.totalMB} MB)`);
+  console.log(`进程 ${data.count} 个 · CPU ${data.cpuReady === false ? "—" : data.cpu + "%"} · 内存 ${data.mem.usedPct}% (${data.mem.usedMB}/${data.mem.totalMB} MB)`);
   console.log(top.join("\n"));
   collector?.stdin.write("quit\n");
   collector?.kill();
   process.exit(0);
 }
 
-function stop() {
-  const pid = readPid();
-  if (!pid || !isBridge(pid)) {
+async function stop() {
+  const info = readPidFile();
+  if (!info) {
     console.log("桥接器没在运行");
-    if (pid) { try { unlinkSync(PID_PATH); } catch { /* 忽略 */ } }
     return;
   }
-  writeFileSync(STOP_PATH, String(Date.now()), "utf8");
+  if (!(await probeInstance(info))) {
+    console.error(`无法确认 pid=${info.pid} 是正在运行的桥接器（/health 实例握手不一致或没有响应），没有结束任何进程。`);
+    console.error("如果这是残留的 pid 文件，可删除 proc-bridge.pid 后重新启动。");
+    process.exitCode = 1;
+    return;
+  }
+  writeFileSync(STOP_PATH, info.instance, "utf8");
   const until = Date.now() + 4000;
-  const tick = () => {
-    if (!alive(pid)) {
-      console.log(`桥接器已退出 pid=${pid}`);
-      try { unlinkSync(PID_PATH); } catch { /* 忽略 */ }
+  while (Date.now() < until) {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    if (!(await probeInstance(info))) {
+      console.log(`桥接器已停止 pid=${info.pid}`);
+      releasePidFile();
       return;
     }
-    if (Date.now() > until) {
-      try { process.kill(pid); } catch { /* 忽略 */ }
-      try { unlinkSync(STOP_PATH); } catch { /* 忽略 */ }
-      console.log(`已强制结束 pid=${pid}`);
-      return;
-    }
-    setTimeout(tick, 200);
-  };
-  setTimeout(tick, 200);
+  }
+  // 走到这里说明实例握手已确认身份，才允许强制结束
+  try {
+    process.kill(info.pid);
+  } catch {
+    /* 忽略 */
+  }
+  try {
+    unlinkSync(STOP_PATH);
+  } catch {
+    /* 忽略 */
+  }
+  console.log(`桥接器没有响应停止请求，已结束已确认身份的进程 pid=${info.pid}`);
 }
 
-function status() {
-  const pid = readPid();
-  const running = Boolean(pid && isBridge(pid));
+async function status() {
+  const info = readPidFile();
+  const running = info ? await probeInstance(info) : false;
   console.log(JSON.stringify({
     running,
-    pid: running ? pid : null,
+    pid: running ? info.pid : null,
+    instance: running ? info.instance : null,
     port: CONFIG.port,
     token: TOKEN_PATH,
     log: LOG_PATH,
@@ -344,21 +477,35 @@ function status() {
 }
 
 async function serve() {
-  const existing = readPid();
-  if (existing && existing !== process.pid && isBridge(existing)) {
-    console.error(`桥接器已在运行 pid=${existing}，先执行 node proc-bridge.mjs --stop`);
+  const existing = readPidFile();
+  if (existing && (await probeInstance(existing))) {
+    console.error(`桥接器已在运行 pid=${existing.pid}，先执行 node proc-bridge.mjs --stop`);
     process.exit(1);
   }
-  if (existing && existing !== process.pid) {
-    log(`清理过期 pid 文件：${existing}（现在是 ${processNameOf(existing) || "已退出"}）`);
+  if (existing) {
+    log(`清理过期 pid 文件：pid=${existing.pid}（健康检查未确认实例身份）`);
+    try {
+      unlinkSync(PID_PATH);
+    } catch {
+      /* 忽略 */
+    }
   }
-  writeFileSync(PID_PATH, String(process.pid), "utf8");
+  writeFileSync(PID_PATH, JSON.stringify({
+    pid: process.pid,
+    instance: INSTANCE_ID,
+    port: CONFIG.port,
+    startedAt: STARTED_AT,
+  }), "utf8");
   startCollector();
 
   const shutdown = (reason) => {
     log(`退出：${reason}`);
-    try { unlinkSync(PID_PATH); } catch { /* 忽略 */ }
-    try { collector?.stdin.write("quit\n"); } catch { /* 忽略 */ }
+    releasePidFile();
+    try {
+      collector?.stdin.write("quit\n");
+    } catch {
+      /* 忽略 */
+    }
     collector?.kill();
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 1200).unref();
@@ -367,39 +514,61 @@ async function serve() {
   server.on("error", (error) => {
     log(`监听失败：${error.message}`);
     console.error(`监听 127.0.0.1:${CONFIG.port} 失败：${error.message}`);
-    try { unlinkSync(PID_PATH); } catch { /* 忽略 */ }
+    releasePidFile();
     process.exit(1);
   });
   server.listen(CONFIG.port, "127.0.0.1", () => {
-    log(`桥接器监听 http://127.0.0.1:${CONFIG.port}/ pid=${process.pid}`);
-    console.log(`桥接器已启动：http://127.0.0.1:${CONFIG.port}/procs`);
+    log(`桥接器监听 http://127.0.0.1:${CONFIG.port}/ pid=${process.pid} instance=${INSTANCE_ID}`);
+    console.log(`桥接器已启动：http://127.0.0.1:${CONFIG.port}/procs（配对令牌见 token.txt）`);
   });
 
   await freshSnapshot(CONFIG.refreshMs, true);
   const timer = setInterval(() => {
     if (existsSync(STOP_PATH)) {
-      try { unlinkSync(STOP_PATH); } catch { /* 忽略 */ }
-      shutdown("收到 stop.request");
-      return;
+      let payload = "";
+      try {
+        payload = readFileSync(STOP_PATH, "utf8").trim();
+      } catch {
+        /* 忽略 */
+      }
+      try {
+        unlinkSync(STOP_PATH);
+      } catch {
+        /* 忽略 */
+      }
+      // 只认发给本实例的停止请求；旧实例残留的 stop.request 不能停掉新实例
+      if (payload === INSTANCE_ID) {
+        shutdown("收到 stop.request");
+        return;
+      }
     }
     freshSnapshot(0).catch(() => {});
   }, CONFIG.refreshMs);
   process.on("uncaughtException", (error) => {
-  log(`未捕获异常：${error && error.stack ? error.stack : error}`);
-  setTimeout(() => process.exit(1), 200);
-});
-process.on("unhandledRejection", (reason) => {
-  log(`未处理的 Promise 拒绝：${reason && reason.stack ? reason.stack : reason}`);
-});
-
-process.on("SIGINT", () => shutdown("SIGINT"));
+    log(`未捕获异常：${error && error.stack ? error.stack : error}`);
+    setTimeout(() => process.exit(1), 200);
+  });
+  process.on("unhandledRejection", (reason) => {
+    log(`未处理的 Promise 拒绝：${reason && reason.stack ? reason.stack : reason}`);
+  });
+  process.on("SIGINT", () => shutdown("SIGINT"));
   process.on("SIGTERM", () => shutdown("SIGTERM"));
   void timer;
 }
 
-const argv = process.argv.slice(2);
-if (argv.includes("--once")) await once();
-else if (argv.includes("--stop")) stop();
-else if (argv.includes("--status")) status();
-else if (argv.includes("--token")) console.log(TOKEN);
-else await serve();
+const isEntry = (() => {
+  try {
+    return realpathSync(process.argv[1] || "") === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+})();
+
+if (isEntry) {
+  if (argv.includes("--once")) await once();
+  else if (argv.includes("--stop")) await stop();
+  else if (argv.includes("--status")) await status();
+  else if (argv.includes("--token")) console.log(TOKEN);
+  else if (argv.includes("--url")) console.log(`http://127.0.0.1:${CONFIG.port}/procs?token=${TOKEN}`);
+  else await serve();
+}
