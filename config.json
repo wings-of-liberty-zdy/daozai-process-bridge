@@ -1,0 +1,6 @@
+{
+  "port": 39778,
+  "maxProcs": 600,
+  "refreshMs": 1500,
+  "requireToken": false
+}
