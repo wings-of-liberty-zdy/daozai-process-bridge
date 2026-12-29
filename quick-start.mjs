@@ -110,12 +110,24 @@ async function main() {
   console.log("  3. 点保存 / 授权，展开岛仔就能看到排行");
   console.log("");
   console.log("注意：配对令牌可以用来结束本机进程，请不要截图或发给别人。");
-  console.log("如果确实想让它进剪贴板（会被剪贴板历史/同步留存），由你明确决定后运行：");
-  console.log("     node quick-start.mjs --copy");
   console.log("");
   console.log("停止桥接器：双击 stop-bridge.cmd（或 node proc-bridge.mjs --stop）。");
 
-  if (wantCopy) {
+  // 是否把令牌放进剪贴板：只由用户明确选择（--copy 参数，或在窗口里回答 Y）。
+  // 剪贴板历史 / 同步 / 岛仔剪贴板可能保留它，所以默认不复制。
+  let doCopy = wantCopy;
+  if (!doCopy && token && (process.stdin.isTTY === true || process.env.DAOZAI_ASK_COPY === "1")) {
+    const { createInterface } = await import("node:readline/promises");
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    let answer = "";
+    try {
+      answer = await rl.question("要把配对令牌复制到剪贴板吗？输入 Y 再回车 = 复制；直接回车 = 不复制（令牌留在 token.txt）: ");
+    } catch { answer = ""; }
+    rl.close();
+    doCopy = /^(y|yes|是)$/i.test(String(answer).trim());
+  }
+
+  if (doCopy) {
     if (!token) {
       console.log("");
       console.log("! 没有找到 token.txt，先把桥接器启动一次再试。");
@@ -128,7 +140,11 @@ async function main() {
       process.exit(1);
     }
     console.log("");
-    console.log("已按你的要求把令牌复制到剪贴板 —— 用完请清除剪贴板（Win+V 可删历史）。");
+    console.log("已把配对令牌复制到剪贴板：去岛仔「授权数据源」的配对令牌栏按 Ctrl+V 粘贴，然后保存。");
+    console.log("用完可以清除剪贴板（Win+V 可删历史）。");
+  } else if (!wantCopy) {
+    console.log("");
+    console.log("没有复制到剪贴板：请用记事本打开本目录的 token.txt 复制那一串，或之后运行 node quick-start.mjs --copy。");
   }
 }
 
