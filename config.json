@@ -2,5 +2,7 @@
   "port": 39778,
   "maxProcs": 600,
   "refreshMs": 1500,
-  "requireToken": true
+  "requireToken": true,
+  "killTree": true,
+  "allowKillDaozai": false
 }

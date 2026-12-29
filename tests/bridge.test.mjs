@@ -42,6 +42,42 @@ function request(port, path, headers = {}) {
   });
 }
 
+
+function postJson(port, path, body, headers = {}) {
+  return new Promise((resolve) => {
+    const payload = typeof body === "string" ? body : JSON.stringify(body);
+    const req = http.request({
+      host: "127.0.0.1", port, path, method: "POST", timeout: 8000,
+      headers: { "Content-Type": "application/json", ...headers },
+    }, (res) => {
+      let text = "";
+      res.setEncoding("utf8");
+      res.on("data", (chunk) => { text += chunk; });
+      res.on("end", () => {
+        let json = null;
+        try { json = JSON.parse(text); } catch { /* 保留文本 */ }
+        resolve({ status: res.statusCode, body: text, json });
+      });
+    });
+    req.on("error", (error) => resolve({ status: 0, body: "", error: error.message }));
+    req.on("timeout", () => { req.destroy(); resolve({ status: 0, body: "", error: "timeout" }); });
+    req.end(payload);
+  });
+}
+
+async function findProc(port, auth, pid, timeoutMs = 9000) {
+  const until = Date.now() + timeoutMs;
+  while (Date.now() < until) {
+    const reply = await request(port, "/procs", auth);
+    if (reply.status === 200 && reply.json) {
+      const found = (reply.json.procs || []).find((p) => p.pid === pid);
+      if (found) return found;
+    }
+    await delay(300);
+  }
+  return null;
+}
+
 function runCli(args, cwd) {
   return new Promise((resolve) => {
     execFile(process.execPath, ["proc-bridge.mjs", ...args], { cwd, timeout: 20000 }, (error, stdout, stderr) => {
@@ -109,10 +145,9 @@ test("桥接器：鉴权、快照恢复、停止与过期 PID 安全", async (t)
       assert.equal((await request(port, "/procs/x", auth)).status, 404);
       // 正确的 Host（127.0.0.1:端口）能用
       assert.equal((await request(port, "/health", { ...auth, Host: `127.0.0.1:${port}` })).status, 200);
-      // 只读插件用查询参数带令牌：不带 Authorization 也能读
-      assert.equal((await request(port, `/procs?token=${token()}`)).status, 200);
-      assert.equal((await request(port, "/procs?token=wrong-token-000000000000")).status, 401);
-      assert.equal((await request(port, "/procs?token=wrong&x=1")).status, 400);
+      // 写版本不接受查询参数带令牌（宿主用 loopbackBearer 注入 Authorization）
+      assert.equal((await request(port, `/procs?token=${token()}`)).status, 400);
+      assert.equal((await request(port, "/kill?token=" + token())).status, 405);
       // 非 GET 拒绝
       const post = await new Promise((resolve) => {
         const req = http.request({ host: "127.0.0.1", port, path: "/procs", method: "POST", headers: auth }, (res) => {
@@ -155,6 +190,105 @@ test("桥接器：鉴权、快照恢复、停止与过期 PID 安全", async (t)
       }
       assert.ok(recovered, "采集器自动重启后 /procs 应恢复 200");
       assert.equal(typeof recovered.at, "number");
+    });
+
+
+    await t.test("POST /kill 的鉴权与输入校验", async () => {
+      const auth = { Authorization: `Bearer ${token()}` };
+      // 没令牌 → 401；错令牌 → 401
+      assert.equal((await postJson(port, "/kill", { name: "node", pids: [1] })).status, 401);
+      assert.equal((await postJson(port, "/kill", { name: "node", pids: [1] }, { Authorization: "Bearer wrong-token-000" })).status, 401);
+      // 读路径用作写 / 写路径用作读 → 405
+      assert.equal((await postJson(port, "/procs", {}, auth)).status, 405);
+      assert.equal((await request(port, "/kill", auth)).status, 405);
+      // 内容类型必须是 JSON
+      assert.equal((await postJson(port, "/kill", { name: "node", pids: [1] }, { ...auth, "Content-Type": "text/plain" })).status, 415);
+      // 无效 JSON
+      assert.equal((await postJson(port, "/kill", "{not json", auth)).status, 400);
+      // 超过 8 KiB
+      const big = JSON.stringify({ name: "node", pids: [1], pad: "x".repeat(9000) });
+      assert.equal((await postJson(port, "/kill", big, auth)).status, 413);
+      // PID 列表为空 / 超过 64 个
+      assert.equal((await postJson(port, "/kill", { name: "node", pids: [] }, auth)).status, 400);
+      const many = Array.from({ length: 65 }, (_, i) => i + 1);
+      assert.equal((await postJson(port, "/kill", { name: "node", pids: many }, auth)).status, 400);
+      // 未知路径
+      assert.equal((await postJson(port, "/nope", {}, auth)).status, 404);
+      // 浏览器来源（带 Origin）即便是 POST 也拒绝
+      assert.equal((await postJson(port, "/kill", { name: "node", pids: [1] }, { ...auth, Origin: "http://evil.example" })).status, 403);
+      // 错误的 Host 拒绝
+      assert.equal((await postJson(port, "/kill", { name: "node", pids: [1] }, { ...auth, Host: "evil.example" })).status, 403);
+    });
+
+    await t.test("POST /kill 拒绝受保护进程与名字不符的 PID（不结束任何东西）", async () => {
+      const auth = { Authorization: `Bearer ${token()}` };
+      const health = (await request(port, "/health", auth)).json;
+      // 桥接器自己
+      const self = await postJson(port, "/kill", { name: "node", pids: [health.pid] }, auth);
+      assert.equal(self.status, 200);
+      assert.equal(self.json.ok, false);
+      assert.match(self.json.results[0].message, /不能结束桥接器自己/);
+      assert.equal((await request(port, "/health", auth)).status, 200, "桥接器应仍存活");
+
+      // 受保护的系统进程（从 /procs 里找一个 protected 的，绝不真正尝试普通进程）
+      const procs = (await request(port, "/procs", auth)).json.procs;
+      const guarded = procs.find((p) => p.protected && p.pid > 4);
+      if (guarded) {
+        const reply = await postJson(port, "/kill", { name: guarded.name, pids: [guarded.pid] }, auth);
+        assert.equal(reply.status, 200);
+        assert.equal(reply.json.ok, false);
+        assert.match(reply.json.results[0].message, /受保护|不能结束/);
+      }
+
+      // PID 名字与请求的 name 不符：自造一个 node 子进程，用别的名字去杀 → 拒绝，进程仍在
+      const fake = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+      try {
+        assert.ok(await findProc(port, auth, fake.pid), "快照里应能看到自造的测试进程");
+        const mismatch = await postJson(port, "/kill", { name: "notepad", pids: [fake.pid] }, auth);
+        assert.equal(mismatch.status, 200);
+        assert.equal(mismatch.json.ok, false);
+        assert.match(mismatch.json.results[0].message, /现在是 node/);
+        await delay(800);
+        assert.doesNotThrow(() => process.kill(fake.pid, 0), "名字不符时不能杀这个进程");
+      } finally {
+        try { fake.kill(); } catch { /* 忽略 */ }
+      }
+    });
+
+    await t.test("POST /kill 结束自造的测试进程（按根 PID）", async () => {
+      const auth = { Authorization: `Bearer ${token()}` };
+      const fake = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+      try {
+        assert.ok(await findProc(port, auth, fake.pid), "快照里应能看到自造的测试进程");
+        const reply = await postJson(port, "/kill", { name: "node", pids: [fake.pid], group: [fake.pid] }, auth);
+        assert.equal(reply.status, 200);
+        assert.equal(reply.json.ok, true, JSON.stringify(reply.json));
+        assert.match(reply.json.message, /已结束 node/);
+        assert.equal(await waitExit(fake, 5000), true, "自造的测试进程应被结束");
+      } finally {
+        try { fake.kill(); } catch { /* 忽略 */ }
+      }
+    });
+
+    await t.test("POST /kill 按名称批量结束自造的同名测试进程（/IM）", async () => {
+      const auth = { Authorization: `Bearer ${token()}` };
+      const exe = join(dir, "dzapp-pmtest.exe");
+      copyFileSync(join(process.env.SystemRoot || "C:\\Windows", "System32", "PING.EXE"), exe);
+      const run = () => spawn(exe, ["-n", "120", "127.0.0.1"], { cwd: dir, stdio: "ignore", windowsHide: true });
+      const a = run();
+      const b = run();
+      try {
+        assert.ok(await findProc(port, auth, a.pid), "第一个测试进程应出现在快照里");
+        assert.ok(await findProc(port, auth, b.pid), "第二个测试进程应出现在快照里");
+        const reply = await postJson(port, "/kill", { name: "dzapp-pmtest", pids: [a.pid, b.pid], group: [a.pid, b.pid] }, auth);
+        assert.equal(reply.status, 200);
+        assert.equal(reply.json.ok, true, JSON.stringify(reply.json));
+        assert.equal(reply.json.killed, 2);
+        assert.equal(await waitExit(a, 5000), true);
+        assert.equal(await waitExit(b, 5000), true);
+      } finally {
+        try { a.kill(); b.kill(); } catch { /* 忽略 */ }
+      }
     });
 
     await t.test("正常停止：--stop 退出 0，桥接器进程退出，pid 文件删除", async () => {

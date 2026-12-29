@@ -1,9 +1,10 @@
 #!/usr/bin/env node
-// 岛仔「进程管理器」本机桥接器（只读版）
-// 职责：给岛仔插件提供本机进程只读快照（GET /procs）和健康检查（GET /health）。
-// 只监听 127.0.0.1；默认要求 Bearer 配对令牌；不提供任何修改、结束进程的接口。
+// 岛仔「进程管理器」本机桥接器（只读 + 强制结束进程版）
+// 职责：给岛仔插件提供本机进程快照（GET /procs）、健康检查（GET /health）和强制结束进程（POST /kill）。
+// 只监听 127.0.0.1；/procs 与 /health 默认要求 Bearer 配对令牌，/kill 始终要求 Bearer 令牌。
+// 宿主在清单声明 loopbackBearer: true 后，会用 Windows 凭据管理器保存的配对令牌给 GET 和 POST 注入 Authorization。
 import { createServer, request as httpRequest } from "node:http";
-import { spawn } from "node:child_process";
+import { spawn, execFile } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import {
   appendFileSync, existsSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync,
@@ -24,13 +25,20 @@ const DEFAULTS = {
   maxProcs: 600,
   refreshMs: 1500,
   // 默认要求配对令牌：进程清单属于本机隐私数据，回环地址不等于调用者已授权。
+  // 写版本里 /kill 不管这里是什么都要求令牌。
   requireToken: true,
+  // 结束进程：/T 连同子进程一起结束；默认不允许结束岛仔自身。
+  killTree: true,
+  allowKillDaozai: false,
 };
 
 const PROTECTED = new Set([
   "idle", "system", "system idle process", "registry", "memory compression",
   "secure system", "csrss", "wininit", "winlogon", "services", "lsass", "smss",
   "sihost", "fontdrvhost", "audiodg", "dwm", "wudfhost", "spoolsv", "msmpeng",
+  // 写版本额外保护：这些进程一旦结束会掉网、丢桌面或影响安全服务
+  "svchost", "explorer", "lsaiso", "lsm", "samss", "sppsvc",
+  "securityhealthservice", "msmpsvc", "mpdefendercoreservice", "nissrv",
 ]);
 
 const argv = process.argv.slice(2);
@@ -93,7 +101,7 @@ function loadToken() {
 
 const TOKEN = loadToken();
 
-const stats = { procs: 0, lastProcsAt: 0 };
+const stats = { procs: 0, kills: 0, lastProcsAt: 0, lastKillAt: 0 };
 
 function tokenEquals(value) {
   const got = Buffer.from(String(value || ""));
@@ -104,18 +112,6 @@ function tokenEquals(value) {
 function authorized(header) {
   const match = /^Bearer\s+(\S+)$/i.exec(String(header || "").trim());
   return Boolean(match) && tokenEquals(match[1]);
-}
-
-// 只读插件拿不到宿主注入的 Bearer（清单 schema 里 loopbackBearer 只能和 source.write 一起声明），
-// 所以也允许把令牌放在授权地址的查询参数里：/procs?token=<令牌>。只接受 token 这一个参数。
-function queryToken(rawUrl) {
-  const mark = rawUrl.indexOf("?");
-  if (mark < 0) return { ok: true, token: "" };
-  const params = new URLSearchParams(rawUrl.slice(mark + 1));
-  for (const key of params.keys()) {
-    if (key !== "token") return { ok: false, token: "" };
-  }
-  return { ok: true, token: params.get("token") || "" };
 }
 
 // ── 采集请求队列：超时的请求留在队里占位，迟到的旧帧被丢弃，不会错配给下一个请求 ──
@@ -284,9 +280,196 @@ function trim(data) {
     const name = String(proc.name).toLowerCase();
     if (own.has(proc.pid)) proc.protected = true;
     if (PROTECTED.has(name)) proc.protected = true;
-    if (name === "daozai") proc.protected = true;
+    if (name === "daozai" && !CONFIG.allowKillDaozai) proc.protected = true;
   }
   return { ...data, procs: sorted };
+}
+
+// ── 结束进程（POST /kill）────────────────────────────────────────────────────
+function normalizeName(name) {
+  return String(name || "").toLowerCase().replace(/\.exe$/, "");
+}
+
+function taskkill(pid) {
+  const args = ["/F", ...(CONFIG.killTree ? ["/T"] : []), "/PID", String(pid)];
+  return new Promise((resolve) => {
+    execFile("taskkill.exe", args, { windowsHide: true }, (error, stdout, stderr) => {
+      const text = `${stdout || ""}${stderr || ""}`.trim();
+      if (error) resolve({ ok: false, message: text || error.message });
+      else resolve({ ok: true, message: text });
+    });
+  });
+}
+
+function taskkillName(imageName) {
+  const args = ["/F", ...(CONFIG.killTree ? ["/T"] : []), "/IM", String(imageName)];
+  return new Promise((resolve) => {
+    execFile("taskkill.exe", args, { windowsHide: true }, (error, stdout, stderr) => {
+      const text = `${stdout || ""}${stderr || ""}`.trim();
+      if (error) resolve({ ok: false, message: text || error.message });
+      else resolve({ ok: true, message: text });
+    });
+  });
+}
+
+async function handleKill(body) {
+  if (!body || typeof body !== "object") return { status: 400, body: { ok: false, message: "请求体必须是 JSON 对象" } };
+  const expectName = normalizeName(body.name);
+  const requested = Array.isArray(body.pids) ? body.pids : [body.pid];
+  const pids = [];
+  for (const value of requested) {
+    const pid = Number(value);
+    if (Number.isInteger(pid) && pid > 0 && !pids.includes(pid)) pids.push(pid);
+  }
+  if (!pids.length) return { status: 400, body: { ok: false, message: "PID 无效" } };
+  if (pids.length > 64) return { status: 400, body: { ok: false, message: "一次最多结束 64 个进程" } };
+
+  // 只拿最近 refreshMs 内的快照做 PID→进程名核对；拿不到就不杀。
+  const data = await freshSnapshot(CONFIG.refreshMs);
+  if (!data) {
+    return { status: 503, body: { ok: false, message: "进程数据暂不可用，未结束任何进程" } };
+  }
+  const t0 = Date.now();
+  const known = new Map();
+  const byName = new Map();
+  for (const proc of data.procs || []) {
+    const pid = Number(proc.pid);
+    const name = String(proc.name);
+    known.set(pid, name);
+    const key = normalizeName(name);
+    if (!byName.has(key)) byName.set(key, []);
+    byName.get(key).push(pid);
+  }
+
+  // 请求的 PID 恰好等于该名字下的全部进程时，用一次 taskkill /IM 结束（几百毫秒，赶在宿主 3 秒预算内）
+  let sameSet = false;
+  let imageName = "";
+  if (expectName) {
+    const group = byName.get(expectName) || [];
+    if (group.length === pids.length && pids.every((pid) => group.includes(pid))) {
+      sameSet = true;
+      const live = String(known.get(pids[0]) || expectName);
+      imageName = /\.exe$/i.test(live) ? live : live + ".exe";
+    }
+  }
+
+  if (sameSet && imageName) {
+    const tBulk = Date.now();
+    const bulk = await taskkillName(imageName);
+    log(`kill name=${expectName} bulk=${bulk.ok} image=${imageName} bulkMs=${Date.now() - tBulk} snapMs=${tBulk - t0} pids=${pids.join(",")}`);
+    if (bulk.ok) {
+      stats.kills += pids.length;
+      stats.lastKillAt = Date.now();
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          name: body.name || expectName,
+          killed: pids.length,
+          total: pids.length,
+          message: `已结束 ${body.name || expectName}（${pids.length} 个进程）`,
+          results: pids.map((pid) => ({ pid, ok: true, message: "已结束" })),
+        },
+      };
+    }
+  }
+
+  // 否则逐个 taskkill 并发执行
+  const results = await Promise.all(pids.map(async (pid) => {
+    if (pid === process.pid || pid === process.ppid) {
+      return { pid, ok: false, message: "不能结束桥接器自己" };
+    }
+    if (pid <= 4) {
+      return { pid, ok: false, message: "系统进程不能结束" };
+    }
+    const liveName = known.get(pid);
+    if (!liveName) {
+      return { pid, ok: true, message: "已结束" };
+    }
+    const name = normalizeName(liveName);
+    if (PROTECTED.has(name)) {
+      return { pid, name: liveName, ok: false, message: `受保护的系统进程：${liveName}` };
+    }
+    if (name === "daozai" && !CONFIG.allowKillDaozai) {
+      return { pid, name: liveName, ok: false, message: "岛仔自身不能从这里结束" };
+    }
+    if (expectName && name !== expectName) {
+      return { pid, name: liveName, ok: false, message: `PID ${pid} 现在是 ${liveName}` };
+    }
+    const killed = await taskkill(pid);
+    if (killed.ok) {
+      stats.kills += 1;
+      stats.lastKillAt = Date.now();
+      return { pid, name: liveName, ok: true, message: "已结束" };
+    }
+    // 已经自己退出的也算达成目标
+    const gone = /找不到|没有运行|not found|no running/i.test(killed.message || "");
+    if (gone) return { pid, name: liveName, ok: true, message: "已结束" };
+    return { pid, name: liveName, ok: false, message: killed.message };
+  }));
+
+  let done = results.filter((item) => item.ok).length;
+  let total = results.length;
+  const name = body.name ? String(body.name) : "进程";
+
+  // 树杀：只发了根 PID，/T 会带走子进程；数量按整组报
+  const group = Array.isArray(body.group)
+    ? body.group.map((value) => Number(value)).filter((pid) => Number.isInteger(pid) && pid > 0)
+    : [];
+  if (group.length > results.length && done === results.length) {
+    done = group.length;
+    total = group.length;
+  } else if (group.length > results.length) {
+    total = group.length;
+  }
+
+  const message = done === total
+    ? `已结束 ${name}（${done} 个进程）`
+    : `已结束 ${name} ${done}/${total} 个进程`;
+  log(`kill name=${name} ok=${done}/${total} perPidMs=${Date.now() - t0} pids=${pids.join(",")} group=${group.length}`);
+  return {
+    status: 200,
+    body: { ok: done > 0, name, killed: done, total, message, results },
+  };
+}
+
+async function handleKillRequest(req, res) {
+  const contentType = String(req.headers["content-type"] || "").toLowerCase();
+  if (!contentType.startsWith("application/json")) {
+    send(res, 415, { ok: false, message: "只接受 application/json" });
+    return;
+  }
+  const chunks = [];
+  let size = 0;
+  let tooBig = false;
+  req.on("data", (chunk) => {
+    size += chunk.length;
+    if (size > 8192) { tooBig = true; return; }
+    chunks.push(chunk);
+  });
+  req.on("error", () => {
+    try { res.destroy(); } catch { /* 忽略 */ }
+  });
+  req.on("end", async () => {
+    if (tooBig) {
+      send(res, 413, { ok: false, message: "请求体超过 8 KiB" });
+      return;
+    }
+    let body = null;
+    try {
+      body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    } catch {
+      send(res, 400, { ok: false, message: "请求不是有效 JSON" });
+      return;
+    }
+    try {
+      const result = await handleKill(body);
+      send(res, result.status, result.body);
+    } catch (error) {
+      log(`kill 处理异常：${error && error.message ? error.message : error}`);
+      send(res, 500, { ok: false, message: "结束进程时出错，未确认结果" });
+    }
+  });
 }
 
 // ── HTTP ────────────────────────────────────────────────────────────────────
@@ -317,29 +500,41 @@ const server = createServer(async (req, res) => {
     send(res, 403, { ok: false, message: "不接受浏览器来源的请求" });
     return;
   }
-  if (req.method !== "GET") {
-    send(res, 405, { ok: false, message: "只读接口只接受 GET" });
-    return;
-  }
-  // 固定 GET 路径：只认 /procs 和 /health；/procs 可带唯一的 token 查询参数
+  // 固定路径、不接受查询串：GET /procs、GET /health、POST /kill
   const rawUrl = req.url || "";
-  const mark = rawUrl.indexOf("?");
-  const pathName = mark >= 0 ? rawUrl.slice(0, mark) : rawUrl;
-  if (pathName !== "/procs" && pathName !== "/health") {
+  const pathName = rawUrl.split("?")[0];
+  const hasQuery = rawUrl.includes("?");
+  const procsPath = pathName === "/procs";
+  const healthPath = pathName === "/health";
+  const killPath = pathName === "/kill";
+  if (!procsPath && !healthPath && !killPath) {
     send(res, 404, { ok: false, message: "未知接口" });
     return;
   }
-  const query = queryToken(rawUrl);
-  if (!query.ok) {
-    send(res, 400, { ok: false, message: "只接受 token 查询参数" });
+  if ((procsPath || healthPath) && req.method !== "GET") {
+    send(res, 405, { ok: false, message: "只读接口只接受 GET" });
     return;
   }
-  const supplied = authorized(req.headers.authorization) || (query.token ? tokenEquals(query.token) : false);
-  if (CONFIG.requireToken && !supplied) {
-    send(res, 401, { ok: false, message: "需要配对令牌（Authorization: Bearer 或 ?token=，令牌在 token.txt）" });
+  if (killPath && req.method !== "POST") {
+    send(res, 405, { ok: false, message: "/kill 只接受 POST" });
     return;
   }
-  if (pathName === "/procs") {
+  const isProcs = req.method === "GET" && procsPath;
+  const isKill = req.method === "POST" && killPath;
+  if (hasQuery) {
+    send(res, 400, { ok: false, message: "不接受查询参数；令牌请用 Authorization: Bearer" });
+    return;
+  }
+  // /kill 始终要求令牌；读接口在 requireToken 时要求。
+  if ((isKill || CONFIG.requireToken) && !authorized(req.headers.authorization)) {
+    send(res, 401, { ok: false, message: "需要配对令牌（Authorization: Bearer，令牌在 token.txt）" });
+    return;
+  }
+  if (isKill) {
+    await handleKillRequest(req, res);
+    return;
+  }
+  if (isProcs) {
     const data = await freshSnapshot(CONFIG.refreshMs);
     if (!data) {
       send(res, 503, { ok: false, code: "collector_unavailable", message: "采集器暂时没有返回数据" });
@@ -350,24 +545,21 @@ const server = createServer(async (req, res) => {
     send(res, 200, data);
     return;
   }
-  if (pathName === "/health") {
-    send(res, 200, {
-      ok: true,
-      version: 2,
-      pid: process.pid,
-      instance: INSTANCE_ID,
-      startedAt: STARTED_AT,
-      uptimeSec: Math.round(process.uptime()),
-      snapshotAt,
-      snapshotAgeMs: snapshot ? Date.now() - snapshotAt : null,
-      port: CONFIG.port,
-      collector: Boolean(collector),
-      requireToken: CONFIG.requireToken,
-      stats,
-    });
-    return;
-  }
-  send(res, 404, { ok: false, message: "未知接口" });
+  send(res, 200, {
+    ok: true,
+    version: 3,
+    write: true,
+    pid: process.pid,
+    instance: INSTANCE_ID,
+    startedAt: STARTED_AT,
+    uptimeSec: Math.round(process.uptime()),
+    snapshotAt,
+    snapshotAgeMs: snapshot ? Date.now() - snapshotAt : null,
+    port: CONFIG.port,
+    collector: Boolean(collector),
+    requireToken: CONFIG.requireToken,
+    stats,
+  });
 });
 
 // ── 启动 / 停止：实例身份靠 /health 的 instance 握手确认，确认不了就不结束任何进程 ──
@@ -592,6 +784,5 @@ if (isEntry) {
   else if (argv.includes("--stop")) await stop();
   else if (argv.includes("--status")) await status();
   else if (argv.includes("--token")) console.log(TOKEN);
-  else if (argv.includes("--url")) console.log(`http://127.0.0.1:${CONFIG.port}/procs?token=${TOKEN}`);
   else await serve();
 }
