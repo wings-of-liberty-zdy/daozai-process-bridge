@@ -130,8 +130,9 @@ export class PendingQueue {
     return this.items.length;
   }
 
+  // 队列满时不登记、返回 null；调用方只有在拿到 Promise 时才能向采集器发送请求
   wait() {
-    if (this.items.length >= this.limit) return Promise.resolve(null);
+    if (this.items.length >= this.limit) return null;
     return new Promise((resolve) => {
       const item = { resolve, done: false, timer: null };
       item.timer = setTimeout(() => {
@@ -167,14 +168,30 @@ export class PendingQueue {
   }
 }
 
+// 只有成功在队列里占到位才写 "snap"；占不到就不发，避免没有等待者的回复在以后错配。
+export function askCollectorFrame(queue, write) {
+  const pending = queue.wait();
+  if (!pending) return Promise.resolve(null);
+  try {
+    write("snap\n");
+  } catch (error) {
+    queue.failAll();
+    return Promise.resolve(null);
+  }
+  return pending;
+}
+
 // ── 进程快照采集：常驻 PowerShell 子进程，一次一行 JSON ─────────────────────
 let collector = null;
+let collectorGen = 0;
+let inflight = null;
 const queue = new PendingQueue(SNAPSHOT_TIMEOUT_MS, MAX_PENDING);
-let askChain = Promise.resolve();
 let snapshot = null;
 let snapshotAt = 0;
 
 function startCollector() {
+  const gen = collectorGen + 1;
+  collectorGen = gen;
   // 用 -EncodedCommand 传内联脚本，不写 -ExecutionPolicy Bypass：执行策略只拦脚本文件，
   // 内联命令在默认权限下也能运行（脚本正文仍保存在同目录 collector.ps1 里便于阅读）。
   let encoded = "";
@@ -194,6 +211,8 @@ function startCollector() {
   let buffer = "";
   child.stdout.setEncoding("utf8");
   child.stdout.on("data", (chunk) => {
+    // 旧采集器退场后残留的 stdout 直接丢掉，不能进入新 generation 的队列
+    if (gen !== collectorGen) return;
     buffer += chunk;
     let index;
     while ((index = buffer.indexOf("\n")) >= 0) {
@@ -211,7 +230,8 @@ function startCollector() {
     }
   });
   const failed = (reason) => {
-    if (collector !== child) return;
+    if (gen !== collectorGen) return;
+    collectorGen += 1; // 让这个子进程以后的所有输出/事件失效
     collector = null;
     queue.failAll();
     log(`采集器退出（${reason}），2 秒后重启`);
@@ -226,25 +246,27 @@ function startCollector() {
 }
 
 function askCollector() {
-  if (!collector) return Promise.resolve(null);
-  const promise = queue.wait();
-  try {
-    collector.stdin.write("snap\n");
-  } catch (error) {
-    log(`写采集器 stdin 失败: ${error.message}`);
-  }
-  return promise;
+  const child = collector;
+  if (!child) return Promise.resolve(null);
+  const pending = askCollectorFrame(queue, (line) => child.stdin.write(line));
+  return pending;
 }
 
+// 同时只保留一次采集请求：慢的时候后来的请求直接合并到同一个 Promise，不会在链上越积越多。
 function takeSnapshot() {
-  askChain = askChain.then(async () => {
-    const value = await askCollector();
-    if (!value) return null;
-    snapshot = trim(value);
-    snapshotAt = Date.now();
-    return snapshot;
-  });
-  return askChain;
+  if (inflight) return inflight;
+  inflight = (async () => {
+    try {
+      const value = await askCollector();
+      if (!value) return null;
+      snapshot = trim(value);
+      snapshotAt = Date.now();
+      return snapshot;
+    } finally {
+      inflight = null;
+    }
+  })();
+  return inflight;
 }
 
 // 拿一份不超过 maxAgeMs 的快照；拿不到新的就返回 null，不再拿旧快照冒充实时数据。
@@ -427,6 +449,15 @@ async function once() {
   process.exit(0);
 }
 
+function processExists(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function stop() {
   const info = readPidFile();
   if (!info) {
@@ -434,33 +465,25 @@ async function stop() {
     return;
   }
   if (!(await probeInstance(info))) {
-    console.error(`无法确认 pid=${info.pid} 是正在运行的桥接器（/health 实例握手不一致或没有响应），没有结束任何进程。`);
+    console.error(`无法确认 pid=${info.pid} 是正在运行的桥接器（/health 实例握手不一致或没有响应），没有发送停止请求，也没有结束任何进程。`);
     console.error("如果这是残留的 pid 文件，可删除 proc-bridge.pid 后重新启动。");
     process.exitCode = 1;
     return;
   }
+  // 只做合作式停止：写入带实例 ID 的停止请求，由桥接器自己退出。
+  // 这里不调用 process.kill：握手之后、结束之前原进程可能已退出、PID 被系统复用，强杀可能杀错。
   writeFileSync(STOP_PATH, info.instance, "utf8");
-  const until = Date.now() + 4000;
+  const until = Date.now() + 5000;
   while (Date.now() < until) {
     await new Promise((resolve) => setTimeout(resolve, 250));
-    if (!(await probeInstance(info))) {
+    if (!processExists(info.pid)) {
       console.log(`桥接器已停止 pid=${info.pid}`);
-      releasePidFile();
       return;
     }
   }
-  // 走到这里说明实例握手已确认身份，才允许强制结束
-  try {
-    process.kill(info.pid);
-  } catch {
-    /* 忽略 */
-  }
-  try {
-    unlinkSync(STOP_PATH);
-  } catch {
-    /* 忽略 */
-  }
-  console.log(`桥接器没有响应停止请求，已结束已确认身份的进程 pid=${info.pid}`);
+  console.error("已发出停止请求，但 5 秒内没有确认桥接器退出；未强制结束任何进程。");
+  console.error("请查看 proc-bridge.log，或在运行它的窗口按 Ctrl+C，或用任务管理器手动结束该进程。");
+  process.exitCode = 1;
 }
 
 async function status() {

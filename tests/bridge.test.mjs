@@ -193,6 +193,42 @@ test("桥接器：鉴权、快照恢复、停止与过期 PID 安全", async (t)
       assert.doesNotThrow(() => process.kill(fake.pid, 0), "另一个 Node 应用仍然活着");
       fake.kill();
     });
+
+    await t.test("只做合作式停止：握手成功但对方不退出时，--stop 超时退出 1 且不强制结束它", async () => {
+      // 一个会应答 /health 握手、但故意不理会 stop.request 的假实例：验证 stop() 没有 PID 强杀分支
+      const fakeScript = [
+        'import http from "node:http";',
+        'const port = Number(process.argv[2]);',
+        'const instance = "fake-instance-0001";',
+        'const server = http.createServer((req, res) => {',
+        '  if (req.url === "/health") {',
+        '    res.writeHead(200, { "Content-Type": "application/json" });',
+        '    res.end(JSON.stringify({ ok: true, pid: process.pid, instance }));',
+        '  } else { res.writeHead(404); res.end("{}"); }',
+        '});',
+        'server.listen(port, "127.0.0.1");',
+      ].join("\n");
+      writeFileSync(join(dir, "fake-health.mjs"), fakeScript);
+      const fake = spawn(process.execPath, ["fake-health.mjs", String(port)], { cwd: dir, stdio: "ignore" });
+      try {
+        let ready = null;
+        for (let i = 0; i < 50 && !ready; i += 1) {
+          await delay(200);
+          const reply = await request(port, "/health");
+          if (reply.status === 200) ready = reply.json;
+        }
+        assert.ok(ready, "假实例应已就绪");
+        writeFileSync(join(dir, "proc-bridge.pid"), JSON.stringify({ pid: fake.pid, instance: "fake-instance-0001", port, startedAt: Date.now() }));
+        const result = await runCli(["--stop"], dir);
+        assert.equal(result.code, 1, "对不响应的实例应退出 1");
+        assert.match(result.stderr, /未强制结束|没有确认/);
+        assert.doesNotThrow(() => process.kill(fake.pid, 0), "超时后也不能强制结束进程");
+        assert.equal((await request(port, "/health")).status, 200, "假实例应仍存活");
+      } finally {
+        try { fake.kill(); } catch { /* 忽略 */ }
+        try { writeFileSync(join(dir, "stop.request"), ""); } catch { /* 忽略 */ }
+      }
+    });
   } finally {
     try { bridge?.kill(); } catch { /* 忽略 */ }
     await delay(500);
