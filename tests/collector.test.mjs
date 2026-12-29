@@ -55,6 +55,8 @@ test("collector：首次采样 cpuReady=false / cpu=null，第二次才有数字
     assert.ok(Array.isArray(first.procs) && first.procs.length > 0);
     assert.ok(first.mem.totalMB > 0, "内存应该是有效读数");
     assert.ok(first.procs.every((p) => p.cpuPct < 0), "第一次每个进程的 CPU 增量应为 -1");
+    assert.ok(first.procs.every((p) => typeof p.startedAt === "number"), "每个进程应带 startedAt 字段");
+    assert.ok(first.procs.filter((p) => p.startedAt > 0).length > 20, "大多数进程应有正的创建时间（Unix 毫秒）");
 
     child.stdin.write("snap\n");
     const second = await readLine(1);

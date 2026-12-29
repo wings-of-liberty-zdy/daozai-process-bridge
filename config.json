@@ -3,6 +3,5 @@
   "maxProcs": 600,
   "refreshMs": 1500,
   "requireToken": true,
-  "killTree": true,
   "allowKillDaozai": false
 }

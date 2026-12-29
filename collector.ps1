@@ -11,6 +11,7 @@ $script:cores = [Environment]::ProcessorCount
 $script:prevCpu = @{}
 $script:ppidAt = [DateTime]::MinValue
 $script:ppid = @{}
+$script:created = @{}
 $script:prevAt = [DateTime]::UtcNow
 $script:memTotalMB = 0
 $script:memFreeMB = 0
@@ -20,7 +21,9 @@ $script:samples = 0
 $protectedNames = @(
     'idle', 'system', 'system idle process', 'registry', 'memory compression',
     'secure system', 'csrss', 'wininit', 'winlogon', 'services', 'lsass', 'smss',
-    'sihost', 'fontdrvhost', 'audiodg', 'dwm', 'wudfhost', 'spoolsv', 'msmpeng'
+    'sihost', 'fontdrvhost', 'audiodg', 'dwm', 'wudfhost', 'spoolsv', 'msmpeng',
+    'svchost', 'explorer', 'lsaiso', 'lsm', 'samss', 'sppsvc',
+    'securityhealthservice', 'msmpsvc', 'mpdefendercoreservice', 'nissrv'
 )
 
 function Read-Memory {
@@ -39,9 +42,11 @@ function Get-Snapshot {
     if ($script:memTotalMB -le 0 -or ($now - $script:memAt).TotalSeconds -ge 10) { Read-Memory }
     if (($now - $script:ppidAt).TotalSeconds -ge 5) {
         $script:ppid = @{}
+        $script:created = @{}
         try {
-            foreach ($c in (Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId)) {
+            foreach ($c in (Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, CreationDate)) {
                 $script:ppid[[int]$c.ProcessId] = [int]$c.ParentProcessId
+                try { $script:created[[int]$c.ProcessId] = [long](([DateTimeOffset]$c.CreationDate).ToUnixTimeMilliseconds()) } catch { }
             }
         } catch { }
         $script:ppidAt = $now
@@ -72,6 +77,10 @@ function Get-Snapshot {
         $isProtected = ($p.Id -le 4) -or ($protectedNames -contains $key)
         $ppid = 0
         if ($script:ppid.ContainsKey($p.Id)) { $ppid = $script:ppid[$p.Id] }
+        # startedAt: 进程创建时间（Unix 毫秒），用来核对「是不是同一个实例」；读不到为 0
+        $startedAt = 0L
+        try { $startedAt = [long](([DateTimeOffset]$p.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds()) } catch { }
+        if ($startedAt -le 0 -and $script:created.ContainsKey($p.Id)) { $startedAt = [long]$script:created[$p.Id] }
         $null = $rows.Add([ordered]@{
             pid       = $p.Id
             ppid      = $ppid
@@ -79,6 +88,7 @@ function Get-Snapshot {
             memMB     = $mem
             cpuPct    = $pct
             protected = $isProtected
+            startedAt = $startedAt
         })
     }
 
