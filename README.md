@@ -3,7 +3,7 @@
 给岛仔插件「进程管理器」提供本机进程快照（`GET /procs`）和强制结束进程（`POST /kill`）的小型 HTTP 服务。只监听 `127.0.0.1:39778`，默认要求配对令牌。
 
 **v2.1.3 只改分发与入门（协议、结束逻辑与 v2.1.1/v2.1.2 完全相同）**：
-- 新增 `install.ps1`：**国内镜像一键安装**。在 Windows PowerShell 里运行 `irm https://cdn.jsdelivr.net/gh/wings-of-liberty-zdy/daozai-process-bridge@v2.1.3/install.ps1 | iex`：从 jsDelivr 取桥接器文件（关键文件钉 SHA-256）→ 有系统 Node 18+ 就用，没有就从 npmmirror 下载官方 Node v26.15.1 运行时（SHA-256 校验，失败回退 nodejs.org）只放进 `%LOCALAPPDATA%\DaozaiProcessBridge\runtime\node.exe` → 启动 → 问一次是否复制令牌。不访问 github.com、不需要管理员权限。
+- 新增 `install.ps1`（jsDelivr 纯文本入口 `install.txt` 为同一内容）：**国内镜像一键安装**。在 Windows PowerShell 里运行 `irm https://cdn.jsdelivr.net/gh/wings-of-liberty-zdy/daozai-process-bridge@v2.1.3/install.txt | iex`：从 jsDelivr 取桥接器文件（关键文件钉 SHA-256）→ 有系统 Node 18+ 就用，没有就从 npmmirror 下载官方 Node v26.15.1 运行时（SHA-256 校验，失败回退 nodejs.org）只放进 `%LOCALAPPDATA%\DaozaiProcessBridge\runtime\node.exe` → 启动 → 问一次是否复制令牌。不访问 github.com、不需要管理员权限。
 - 两个 zip 下载包照旧提供（文件名/内容更新为 v2.1.3）。
 
 **v2.1.2 起改的入门体验（协议、结束逻辑与 v2.1.1 完全相同）**：

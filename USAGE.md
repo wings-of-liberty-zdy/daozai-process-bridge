@@ -7,7 +7,7 @@
 按 `Win + X` → 选「终端」或「Windows PowerShell」，粘贴下面这一行并回车（普通用户权限即可）：
 
 ```powershell
-irm https://cdn.jsdelivr.net/gh/wings-of-liberty-zdy/daozai-process-bridge@v2.1.3/install.ps1 | iex
+irm https://cdn.jsdelivr.net/gh/wings-of-liberty-zdy/daozai-process-bridge@v2.1.3/install.txt | iex
 ```
 
 它会自动完成：
@@ -19,7 +19,7 @@ irm https://cdn.jsdelivr.net/gh/wings-of-liberty-zdy/daozai-process-bridge@v2.1.
 
 全程**不经过 github.com**，不用手动下载/解压/找令牌。以后重启电脑：再运行一次这条命令，或双击 `%LOCALAPPDATA%\DaozaiProcessBridge\quick-start.cmd`。
 
-> 安装脚本内容开源于本仓库 `install.ps1`（本页链接就是它），关键文件的 SHA-256 钉在脚本里；不放心可以先在浏览器打开上面的链接看内容。
+> 安装脚本内容开源于本仓库 `install.ps1`（`install.ps1`；网页入口 `install.txt` 是同一份内容，jsDelivr 以纯文本 utf-8 提供，`irm ... | iex` 不会乱码），关键文件的 SHA-256 钉在脚本里；不放心可以先在浏览器打开上面的链接看内容。
 
 ---
 
