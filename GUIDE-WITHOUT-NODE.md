@@ -1,5 +1,7 @@
 # 进程管理器（控制版）· 电脑没有 Node.js 的安装指引
 
+> **不想下载 zip / 打不开 GitHub？** 看 [USAGE.md](USAGE.md) 的「最省事：国内镜像一行命令」——在 PowerShell 粘贴一行就自动装好（有 Node 用它，没有 Node 自动下官方运行时）。
+
 **这条路线适合：** 你电脑没装过 Node.js，或者不确定有没有装、`node -v` 提示「不是内部或外部命令」。
 
 先告诉你一件事：**Node.js 只是桥接器（电脑上那个小程序）的运行环境，岛仔插件本身不需要它。** 没有 Node 有两种走法，任选其一：
@@ -17,7 +19,7 @@
 
 1. **在岛仔里装控制版**：设置 → 插件 → 市场 → 搜「**进程管理器（控制版）**」→ 安装 → 启用 → 同意「本机写操作」权限。
    - 装过只读版「进程管理器」的：先在「已安装」里停用或卸载它；旧桥接器（v1.0.2）若还开着，先停掉。
-2. **下载带运行时的完整包**：打开 [桥接器 v2.1.2 发布页](https://github.com/wings-of-liberty-zdy/daozai-process-bridge/releases/tag/v2.1.2)，在 Assets 里下载 **`daozai-process-bridge-v2.1.2-win-x64-with-node.zip`**（约 39 MB，内含官方 Node.js v26.15.1 的 `runtime\node.exe`，来自 nodejs.org 官方 win-x64 压缩包，附 LICENSE）。
+2. **下载带运行时的完整包**：打开 [桥接器 v2.1.3 发布页](https://github.com/wings-of-liberty-zdy/daozai-process-bridge/releases/tag/v2.1.3)，在 Assets 里下载 **`daozai-process-bridge-v2.1.3-win-x64-with-node.zip`**（约 39 MB，内含官方 Node.js v26.15.1 的 `runtime\node.exe`，来自 nodejs.org 官方 win-x64 压缩包，附 LICENSE）。
 3. **解压**到一个空文件夹，例如 `D:\daozai-bridge`（里面能看到 `quick-start.cmd` 和 `runtime` 文件夹）。
 4. **双击 `quick-start.cmd`**：它会自动用文件夹里自带的 `node.exe`，**不用安装 Node**。窗口显示「✔ 桥接器已在后台启动」后问：
    > 要把配对令牌复制到剪贴板吗？输入 Y 再回车 = 复制；直接回车 = 不复制（令牌留在 token.txt）
@@ -36,7 +38,7 @@
 
 **方式 1：让 `quick-start.cmd` 帮你装（要求电脑有 winget）**
 
-1. 下载**轻量包** `daozai-process-bridge-v2.1.2.zip`（约 50 KB），解压到一个文件夹。
+1. 下载**轻量包** `daozai-process-bridge-v2.1.3.zip`（约 50 KB），解压到一个文件夹。
 2. 双击 `quick-start.cmd`：它没找到 Node 时会问「是否现在用 winget 安装 Node.js LTS？」。
 3. 输入 **`Y`** 回车（会显示将接受该包要求的来源与许可协议）。等它装完，脚本会自己继续启动桥接器。
    - 安装中可能弹权限确认（UAC），点「是」。
