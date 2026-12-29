@@ -237,6 +237,12 @@ test("桥接器 v2.1：令牌迁移、鉴权、实例核对结束、截断/恢�
         reply = await postJson(port, "/kill", { targets: [{ pid: fake.pid, name: "node", startedAt: proc.startedAt + 5000 }] }, auth);
         assert.equal(reply.json.state, "rejected");
         assert.match(reply.json.message, /实例已变化/);
+        // 创建时间必须完全相等：以前 800ms 容差会放进来的 +50ms 差异也要拒绝
+        reply = await postJson(port, "/kill", { targets: [{ pid: fake.pid, name: "node", startedAt: proc.startedAt + 50 }] }, auth);
+        assert.equal(reply.json.state, "rejected");
+        assert.match(reply.json.message, /实例已变化/);
+        reply = await postJson(port, "/kill", { targets: [{ pid: fake.pid, name: "node", startedAt: proc.startedAt - 1 }] }, auth);
+        assert.equal(reply.json.state, "rejected");
         // 一个正确 + 一个错误（受保护）→ 整体拒绝，正确的那个也不能被杀
         reply = await postJson(port, "/kill", {
           name: "node",
@@ -453,6 +459,17 @@ test("桥接器 v2.1：令牌迁移、鉴权、实例核对结束、截断/恢�
     try { rmSync(dir, { recursive: true, force: true }); } catch { /* 忽略 */ }
     if (extraDir) { try { rmSync(extraDir, { recursive: true, force: true }); } catch { /* 忽略 */ } }
   }
+});
+
+test("源码回归：/health 探测（stop/status/启动检查）不发送 Bearer，probeInstance 核对 app 字段", async () => {
+  const src = readFileSync(join(ROOT, "proc-bridge.mjs"), "utf8");
+  const start = src.indexOf("function probeHealth(");
+  const end = src.indexOf("async function probeInstance(");
+  assert.ok(start > 0 && end > start, "应能找到 probeHealth / probeInstance");
+  const block = src.slice(start, end);
+  assert.equal(/Authorization|Bearer|TOKEN/.test(block), false, "probeHealth 不应带任何令牌");
+  const inst = src.slice(end, end + 500);
+  assert.match(inst, /json\.app === "daozai-process-bridge"/);
 });
 
 test("旧配对迁移：v1.x 只读版留下的 32hex 旧令牌不会被沿用为写入令牌", async () => {

@@ -657,11 +657,10 @@ function readPidFile() {
   }
 }
 
+// /health 不需要令牌：启停/status 的实例核对也不发送 Bearer（先确认身份，Never send the token before it）。
 function probeHealth(port, timeoutMs = 1200) {
   return new Promise((resolve) => {
-    const headers = {};
-    if (CONFIG.requireToken) headers.Authorization = `Bearer ${TOKEN}`;
-    const req = httpRequest({ host: "127.0.0.1", port, path: "/health", method: "GET", headers, timeout: timeoutMs }, (res) => {
+    const req = httpRequest({ host: "127.0.0.1", port, path: "/health", method: "GET", timeout: timeoutMs }, (res) => {
       let body = "";
       res.setEncoding("utf8");
       res.on("data", (chunk) => {
@@ -690,7 +689,7 @@ async function probeInstance(info) {
   if (!info || !info.instance) return false;
   const reply = await probeHealth(info.port);
   if (!reply || reply.status !== 200 || !reply.json) return false;
-  return reply.json.ok === true && reply.json.pid === info.pid && reply.json.instance === info.instance;
+  return reply.json.ok === true && reply.json.app === "daozai-process-bridge" && reply.json.pid === info.pid && reply.json.instance === info.instance;
 }
 
 function releasePidFile() {

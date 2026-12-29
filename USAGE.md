@@ -1,11 +1,11 @@
 # 进程管理器 2.0.0 · 新用户使用流程
 
-适用：岛仔插件「进程管理器」2.0.0（带结束进程）+ 桥接器 v2.1.0。Windows 10 / 11，岛仔 0.6.81+。
+适用：岛仔插件「进程管理器」2.0.0（带结束进程）+ 桥接器 v2.1.1。Windows 10 / 11，岛仔 0.6.81+。
 
 ## 三步上手
 
-1. **下载并解压桥接器**（v2.1.0）到任意目录，例如 `D:\daozai-bridge`：
-   https://github.com/wings-of-liberty-zdy/daozai-process-bridge/releases/tag/v2.1.0
+1. **下载并解压桥接器**（v2.1.1）到任意目录，例如 `D:\daozai-bridge`：
+   https://github.com/wings-of-liberty-zdy/daozai-process-bridge/releases/tag/v2.1.1
 
 2. **双击 `quick-start.cmd`**：
    - 没装 Node.js 会**问你**要不要用 winget 装 Node.js LTS（输入 Y 才装；按 N 会打开 nodejs.org 下载页，手动装好后再双击一次）；并检查 Node 是否 ≥ 18；
@@ -37,7 +37,7 @@
 
 ## 从 1.0.0（只读版）升级
 
-1. 停止旧的只读桥接器（`node proc-bridge.mjs --stop` 或关掉窗口），用 v2.1.0 的文件替换（`config.json` 里的 `port` 可以保留）。
+1. 停止旧的只读桥接器（`node proc-bridge.mjs --stop` 或关掉窗口），用 v2.1.1 的文件替换（`config.json` 里的 `port` 可以保留）。
 2. 启动新桥接器（`quick-start.cmd`）。**旧只读令牌（32 位十六进制）会被自动作废**，生成新的 `dz2-…` 写入版令牌——因为旧令牌曾出现在授权地址里，可能已曝光，不能直接拿来当写令牌。
 3. 岛仔 → 设置 → 插件 → 已安装 → 进程管理器 → 更新到 2.0.0 → 同意新增的本机写权限。
 4. 授权数据源：地址 `http://127.0.0.1:39778/procs`（**不再带 `?token=`**），配对令牌填新的 `token.txt` 内容 → 保存。
@@ -59,7 +59,7 @@
 - `node proc-bridge.mjs --status` 显示 `"running": true`。
 - 浏览器开 `http://127.0.0.1:39778/health` 应返回 `"app":"daozai-process-bridge"`（不需要令牌，也不含进程数据）。
 - 岛仔显示「进程数据暂不可用」：桥接器没在跑，或令牌不对（回授权数据源重新粘贴）。
-- 岛仔显示「桥接器版本过旧」：需要 v2.1.0+ 的桥接器。
+- 岛仔显示「桥接器版本过旧」：需要 v2.1.1+ 的桥接器。
 - 岛仔显示「快照已过期」：桥接器在跑但采集器很久没出新数据，看 `proc-bridge.log`。
 
 ## 隐私

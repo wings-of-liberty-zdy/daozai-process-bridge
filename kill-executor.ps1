@@ -4,6 +4,14 @@
 #   out: { phase:'rejected', rejected:[{pid,name,reason}] }   (nothing is killed)
 #        { phase:'executed', results:[{pid,name,outcome,detail}] }
 # Outcome: killed | already_gone | changed | unknown | failed
+#
+# Identity: pid + name + startedAt (Unix milliseconds of StartTime, truncated to ms by ToUnixTimeMilliseconds
+# on both the collector side and here - the same Process.StartTime source, so equality is exact; any
+# difference or missing value is rejected).
+# Termination: open the Process object's OS handle once (Process.Handle), verify name/StartTime from that
+# same object, then TerminateProcess(handle) + WaitForSingleObject(handle, 2000) on that very handle, so a
+# recycled PID cannot be hit. Process.Kill() alone is not used.
+#
 # ASCII only on purpose: Windows PowerShell 5.1 garbles non-BOM UTF-8 sources.
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -13,6 +21,15 @@ function Write-Result($obj) {
     $json = ConvertTo-Json -InputObject $obj -Depth 6 -Compress
     [Console]::Out.WriteLine($json)
     [Console]::Out.Flush()
+}
+
+if (-not ('Native.K32' -as [type])) {
+    Add-Type -Namespace Native -Name K32 -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+public static extern bool TerminateProcess(System.IntPtr hProcess, uint uExitCode);
+[System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+public static extern uint WaitForSingleObject(System.IntPtr hHandle, uint dwMilliseconds);
+'@
 }
 
 try {
@@ -34,8 +51,8 @@ function Get-StartMs($p) {
     try { return [long](([DateTimeOffset]$p.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds()) } catch { return 0L }
 }
 
-# Full process table (Get-Process is not truncated). Each record keeps the Process object (an open handle)
-# so the identity that was verified is the handle that later gets Kill() called on it.
+# Full process table (Get-Process is not truncated). Each record keeps the Process object; the OS handle is
+# opened later, right before verification and termination, on that same object.
 $map = @{}
 try {
     foreach ($p in @(Get-Process)) {
@@ -47,7 +64,6 @@ try {
     exit 0
 }
 
-$TOLERANCE_MS = 800
 $rejected = New-Object System.Collections.ArrayList
 $plan = New-Object System.Collections.ArrayList
 
@@ -66,7 +82,7 @@ foreach ($t in $targets) {
         $liveName = (([string]$rec.Name).ToLowerInvariant()) -replace '\.exe$', ''
         if ($liveName -ne $wantName) { $reason = 'name_mismatch' }
         elseif ($rec.Start -le 0 -or $startedAt -le 0) { $reason = 'no_start_time' }
-        elseif ([math]::Abs([long]$rec.Start - [long]$startedAt) -gt $TOLERANCE_MS) { $reason = 'start_mismatch' }
+        elseif ([long]$rec.Start -ne [long]$startedAt) { $reason = 'start_mismatch' }
     }
     if ($reason -ne '') {
         $null = $rejected.Add([ordered]@{ pid = $pidValue; name = $wantName; reason = $reason })
@@ -91,15 +107,21 @@ foreach ($item in $plan) {
         if ($p.HasExited) {
             $outcome = 'already_gone'
         } else {
+            # Open (and keep) the OS handle of this instance, then verify identity from this same object.
+            $h = $p.Handle
             $nameNow = (([string]$p.ProcessName).ToLowerInvariant()) -replace '\.exe$', ''
             $startNow = Get-StartMs $p
             if ($nameNow -ne $item.name) { $outcome = 'changed'; $detail = 'name changed' }
-            elseif ($startNow -le 0 -or [math]::Abs([long]$startNow - [long]$item.startedAt) -gt $TOLERANCE_MS) { $outcome = 'changed'; $detail = 'start time changed' }
+            elseif ($startNow -le 0 -or [long]$startNow -ne [long]$item.startedAt) { $outcome = 'changed'; $detail = 'start time changed' }
             else {
-                $p.Kill()
-                $exited = $false
-                try { $exited = $p.WaitForExit(2000) } catch { try { $exited = $p.HasExited } catch { $exited = $false } }
-                if ($exited) { $outcome = 'killed' } else { $outcome = 'unknown'; $detail = 'wait timeout' }
+                $terminated = [Native.K32]::TerminateProcess($h, 1)
+                if (-not $terminated) {
+                    $code = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()
+                    if ($p.HasExited) { $outcome = 'already_gone' } else { $outcome = 'failed'; $detail = "TerminateProcess failed (win32=$code)" }
+                } else {
+                    $w = [Native.K32]::WaitForSingleObject($h, 2000)
+                    if ($w -eq 0) { $outcome = 'killed' } else { $outcome = 'unknown'; $detail = 'wait timeout' }
+                }
             }
         }
     } catch {
