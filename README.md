@@ -1,13 +1,13 @@
-# 岛仔进程桥接器（v2.1.3 · 只读排行 + 按实例核对结束进程）
+# 岛仔进程桥接器（v2.1.4 · 只读排行 + 按实例核对结束进程）
 
 给岛仔插件「进程管理器」提供本机进程快照（`GET /procs`）和强制结束进程（`POST /kill`）的小型 HTTP 服务。只监听 `127.0.0.1:39778`，默认要求配对令牌。
 
-**v2.1.3 只改分发与入门（协议、结束逻辑与 v2.1.1/v2.1.2 完全相同）**：
-- 新增 `install.ps1`（jsDelivr 纯文本入口 `install.txt` 为同一内容）：**国内镜像一键安装**。在 Windows PowerShell 里运行 `irm https://cdn.jsdelivr.net/gh/wings-of-liberty-zdy/daozai-process-bridge@v2.1.3/install.txt | iex`：从 jsDelivr 取桥接器文件（关键文件钉 SHA-256）→ 有系统 Node 18+ 就用，没有就从 npmmirror 下载官方 Node v26.15.1 运行时（SHA-256 校验，失败回退 nodejs.org）只放进 `%LOCALAPPDATA%\DaozaiProcessBridge\runtime\node.exe` → 启动 → 问一次是否复制令牌。不访问 github.com、不需要管理员权限。
-- 两个 zip 下载包照旧提供（文件名/内容更新为 v2.1.3）。
+**v2.1.4 只改分发与入门（协议、结束逻辑与 v2.1.1/v2.1.2 完全相同）**：
+- 新增 `install.ps1`（jsDelivr 纯文本入口 `install.txt` 为同一内容）：**国内镜像一键安装**。在 Windows PowerShell 里运行 `irm https://cdn.jsdelivr.net/gh/wings-of-liberty-zdy/daozai-process-bridge@v2.1.4/install.txt | iex`：从 jsDelivr 取桥接器文件（关键文件钉 SHA-256）→ 有系统 Node 18+ 就用，没有就从 npmmirror 下载官方 Node v26.15.1 运行时（SHA-256 校验，失败回退 nodejs.org）只放进 `%LOCALAPPDATA%\DaozaiProcessBridge\runtime\node.exe` → 启动 → 问一次是否复制令牌。不访问 github.com、不需要管理员权限。
+- 两个 zip 下载包照旧提供（文件名/内容更新为 v2.1.4）。
 
 **v2.1.2 起改的入门体验（协议、结束逻辑与 v2.1.1 完全相同）**：
-- 新增两个下载包：**轻量包** `daozai-process-bridge-v2.1.3.zip`（约 50 KB，给已有 Node.js 18+ 的电脑）与**带运行时的完整包** `daozai-process-bridge-v2.1.3-win-x64-with-node.zip`（约 39 MB，内含官方 Node.js v26.15.1 的 `runtime\node.exe` 与 LICENSE，**不用装 Node、不需要管理员权限**，解压双击 `quick-start.cmd` 就用）。
+- 新增两个下载包：**轻量包** `daozai-process-bridge-v2.1.4.zip`（约 50 KB，给已有 Node.js 18+ 的电脑）与**带运行时的完整包** `daozai-process-bridge-v2.1.4-win-x64-with-node.zip`（约 39 MB，内含官方 Node.js v26.15.1 的 `runtime\node.exe` 与 LICENSE，**不用装 Node、不需要管理员权限**，解压双击 `quick-start.cmd` 就用）。
 - `quick-start.cmd`：优先用包内 `runtime\node.exe`，没有才找系统 `node`；没装 Node 时仍然只在你输入 Y 后才用 winget 装，失败/取消明确报错。`quick-start.mjs` 启动后**主动问一次**「要把配对令牌复制到剪贴板吗？输入 Y 回车 = 复制；直接回车 = 不复制」——复制只在你明确回答 Y（或 `--copy`）时发生，默认不复制。
 - 指引拆成两条：[有 Node 的指引](GUIDE-WITH-NODE.md)（3 步）/ [没有 Node 的指引](GUIDE-WITHOUT-NODE.md)（方案 A 带运行时包 或 方案 B 自己装一次 Node）。总说明见 [USAGE.md](USAGE.md)。
 
@@ -26,8 +26,8 @@ v2.1.1 按写权限审核意见重做：
 
 | 你的电脑 | 下载哪个包 | 看哪份指引 |
 | --- | --- | --- |
-| 已有 Node.js 18+（`node -v` ≥ v18） | 轻量包 `daozai-process-bridge-v2.1.3.zip` | [GUIDE-WITH-NODE.md](GUIDE-WITH-NODE.md) |
-| 没有 Node / 不确定 / 不想装 | 带运行时完整包 `daozai-process-bridge-v2.1.3-win-x64-with-node.zip`（内含 `runtime\node.exe`，免安装） | [GUIDE-WITHOUT-NODE.md](GUIDE-WITHOUT-NODE.md) |
+| 已有 Node.js 18+（`node -v` ≥ v18） | 轻量包 `daozai-process-bridge-v2.1.4.zip` | [GUIDE-WITH-NODE.md](GUIDE-WITH-NODE.md) |
+| 没有 Node / 不确定 / 不想装 | 带运行时完整包 `daozai-process-bridge-v2.1.4-win-x64-with-node.zip`（内含 `runtime\node.exe`，免安装） | [GUIDE-WITHOUT-NODE.md](GUIDE-WITHOUT-NODE.md) |
 
 两条路线在「桥接器跑起来」之后完全一样：`quick-start.cmd` 显示「✔ 桥接器已在后台启动」→ 问是否复制令牌时输入 `Y` 回车（或回车后从 `token.txt` 手动复制）→ 岛仔 → 设置 → 插件 → 已安装 → 进程管理器（控制版）→ 授权数据源：地址 `http://127.0.0.1:39778/procs` + 粘贴 `dz2-…` → 保存 → 展开状态页 → 点应用一行（只选中）→「结束所选」→ 30 秒内「确认」。
 

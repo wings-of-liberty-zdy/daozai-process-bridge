@@ -1,13 +1,13 @@
-# 进程管理器（控制版）· 使用说明（桥接器 v2.1.3）
+# 进程管理器（控制版）· 使用说明（桥接器 v2.1.4）
 
-适用：岛仔插件「进程管理器（控制版）」1.0.0（ID `houdezaiwu.process-manager-control`）+ 桥接器 v2.1.3。Windows 10 / 11。
+适用：岛仔插件「进程管理器（控制版）」1.0.0（ID `houdezaiwu.process-manager-control`）+ 桥接器 v2.1.4。Windows 10 / 11。
 
 ## 最省事：不想去 GitHub → 在 PowerShell 里粘贴一行（国内镜像）
 
 按 `Win + X` → 选「终端」或「Windows PowerShell」，粘贴下面这一行并回车（普通用户权限即可）：
 
 ```powershell
-irm https://cdn.jsdelivr.net/gh/wings-of-liberty-zdy/daozai-process-bridge@v2.1.3/install.txt | iex
+irm https://cdn.jsdelivr.net/gh/wings-of-liberty-zdy/daozai-process-bridge@v2.1.4/install.txt | iex
 ```
 
 它会自动完成：
@@ -30,7 +30,7 @@ irm https://cdn.jsdelivr.net/gh/wings-of-liberty-zdy/daozai-process-bridge@v2.1.
 - 看到 `v18` 或更高（如 `v20.x`、`v22.x`、`v26.x`）→ 走 **[有 Node 的指引](GUIDE-WITH-NODE.md)**（下载 50 KB 轻量包，约 3 分钟）。
 - 提示「不是内部或外部命令」、版本低于 18、或你不确定 → 走 **[没有 Node 的指引](GUIDE-WITHOUT-NODE.md)**。推荐下载 **带运行时的完整包**（约 39 MB）：不用安装 Node、不需要管理员权限，解压后双击 `quick-start.cmd` 即可。
 
-> Node.js 只是电脑上桥接器的运行环境，**岛仔插件本身不需要 Node**。一个端口的桥接器只能服务一版插件：控制版用 v2.1.3（或 v2.1.1）；只读版「进程管理器」1.0.0 用 v1.0.2，不要混用。
+> Node.js 只是电脑上桥接器的运行环境，**岛仔插件本身不需要 Node**。一个端口的桥接器只能服务一版插件：控制版用 v2.1.4（或 v2.1.1）；只读版「进程管理器」1.0.0 用 v1.0.2，不要混用。
 
 ## 流程一眼看懂（两条路线只是「第 1 步怎么把桥接器跑起来」不同）
 
@@ -54,10 +54,10 @@ irm https://cdn.jsdelivr.net/gh/wings-of-liberty-zdy/daozai-process-bridge@v2.1.
 
 1. 岛仔 → 设置 → 插件 → 已安装 → 停用或卸载只读版「进程管理器」。
 2. 停掉旧桥接器（`node proc-bridge.mjs --stop` 或关闭它的窗口）。
-3. 解压 v2.1.3 的包并双击 `quick-start.cmd`。旧只读令牌（32 位十六进制）会被自动作废并生成新的 `dz2-…` 写入版令牌（`proc-bridge.log` 有记录）；旧令牌读、写都 401。
+3. 解压 v2.1.4 的包并双击 `quick-start.cmd`。旧只读令牌（32 位十六进制）会被自动作废并生成新的 `dz2-…` 写入版令牌（`proc-bridge.log` 有记录）；旧令牌读、写都 401。
 4. 安装控制版并同意本机写权限，按上面第 4 步授权：地址 `http://127.0.0.1:39778/procs`（不带 `?token=`）+ 新 `dz2-…` 令牌。
 
-只读版 1.0.0 与桥接器 v1.0.2 继续留在集市，不受影响；只读版与新桥接器 v2.1.3 不兼容（旧 `?token=` 地址会 400），所以要用控制版就二选一。
+只读版 1.0.0 与桥接器 v1.0.2 继续留在集市，不受影响；只读版与新桥接器 v2.1.4 不兼容（旧 `?token=` 地址会 400），所以要用控制版就二选一。
 
 ## 日常
 
@@ -78,7 +78,7 @@ irm https://cdn.jsdelivr.net/gh/wings-of-liberty-zdy/daozai-process-bridge@v2.1.
 - `quick-start.cmd` 显示「✔ 桥接器已在后台启动」或「已经在运行」。
 - 浏览器打开 `http://127.0.0.1:39778/health` 应返回含 `"app":"daozai-process-bridge"`、`"writeProtocol":2` 的 JSON（不需要令牌，也不含进程数据）。
 - 岛仔显示「进程数据暂不可用」：桥接器没在跑，或令牌不对（回授权数据源重新粘贴）。
-- 岛仔显示「桥接器版本过旧」：需要 v2.1.1 或 v2.1.3。
+- 岛仔显示「桥接器版本过旧」：需要 v2.1.1 或 v2.1.4。
 - 岛仔显示「快照已过期」：桥接器在跑但采集器很久没出新数据，看 `proc-bridge.log`。
 
 ## 隐私

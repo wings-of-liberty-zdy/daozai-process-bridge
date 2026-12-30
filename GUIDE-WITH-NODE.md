@@ -5,7 +5,7 @@
 **这条路线适合：** 你电脑上已经装过 Node.js，版本是 18 或更高（运行 `node -v` 看到 `v18.x`、`v20.x`、`v22.x`、`v24.x`、`v26.x` 等）。
 **如果不确定或没有装：** 走另一条 → [没有 Node 的指引](GUIDE-WITHOUT-NODE.md)（推荐下载「带运行时」包，什么都不用装）。
 
-**总耗时约 3 分钟。** 你需要下载：桥接器**轻量包** `daozai-process-bridge-v2.1.3.zip`（约 50 KB）。
+**总耗时约 3 分钟。** 你需要下载：桥接器**轻量包** `daozai-process-bridge-v2.1.4.zip`（约 50 KB）。
 
 ---
 
@@ -18,8 +18,8 @@
 
 ## 第 2 步 · 下载并解压桥接器（约 1 分钟）
 
-1. 打开 [桥接器 v2.1.3 发布页](https://github.com/wings-of-liberty-zdy/daozai-process-bridge/releases/tag/v2.1.3)。
-2. 在 Assets 里下载 **`daozai-process-bridge-v2.1.3.zip`**（轻量包，给已有 Node 的电脑用）。
+1. 打开 [桥接器 v2.1.4 发布页](https://github.com/wings-of-liberty-zdy/daozai-process-bridge/releases/tag/v2.1.4)。
+2. 在 Assets 里下载 **`daozai-process-bridge-v2.1.4.zip`**（轻量包，给已有 Node 的电脑用）。
 3. 解压到一个空文件夹，例如 `D:\daozai-bridge`（里面能看到 `quick-start.cmd`、`proc-bridge.mjs` 等）。
 
 ## 第 3 步 · 双击 `quick-start.cmd`，按提示复制令牌（约 30 秒）
@@ -60,7 +60,7 @@
 | 提示 Node 版本低于 18 | 升级 Node：官网 <https://nodejs.org/zh-cn/download> 下载 LTS 安装包覆盖安装；或改下带运行时包 |
 | 窗口一闪而过 / 没看到「已在后台启动」 | 在文件夹地址栏输入 `cmd` 回车，再输入 `quick-start.cmd` 运行，看报错；或看同目录 `proc-bridge.log` |
 | 岛仔里还是「进程数据暂不可用」 | 确认桥接器在跑：`node proc-bridge.mjs --status`；确认令牌粘贴的是 `token.txt` 里完整的一串（`dz2-` 开头 36 位字符）并已保存 |
-| 岛仔提示「桥接器版本过旧」 | 你用的不是 v2.1.1 / v2.1.3；换新版桥接器 |
+| 岛仔提示「桥接器版本过旧」 | 你用的不是 v2.1.1 / v2.1.4；换新版桥接器 |
 | 提示「目标已变化或桥接器已重启，已取消」 | 选择后进程变了、或桥接器重启了：重新点行 → 结束所选 → 确认 |
 | 令牌要不要保密 | 要。它能结束本机进程，不要截图、不要发给别人；用完可以按 `Win + V` 清掉剪贴板历史 |
 
